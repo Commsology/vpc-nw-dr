@@ -1,0 +1,153 @@
+# Choose a Direct Link 2 design and check its limits
+
+Use a decision tree to pick Direct Link 2 option A, B, C or D for DR, then check the known gotchas, quotas and Transit Gateway recovery targets.
+
+![Option B, the default choice for production and DR: one Direct Link per region on one global Transit Gateway](./diagrams/dual-region-dl.drawio.svg)
+
+[Download the diagram](./diagrams/dual-region-dl.drawio.svg). Bold items are built for DR; grey items already exist. The numbered key is in the picture.
+
+## Before you begin
+
+Read the two option pages first: [options A and B](./04-dl2-options-a-and-b.md) and [options C and D](./05-dl2-options-c-and-d.md).
+
+## Terms used on this page
+
+| Term | Meaning |
+|---|---|
+| **Direct Link 2 (DL2)** | IBM Cloud's private circuit service. It carries layer 3 traffic and uses only BGP. |
+| **BGP** | Border Gateway Protocol, which exchanges routes between your router and IBM's. |
+| **CER** | Customer-edge router, the router on your side of the circuit. |
+| **TGW** | IBM Cloud Transit Gateway. A global TGW spans regions; a local TGW stays in one. |
+| **`/32` flip** | Advertising a single-host route so one VM's traffic moves to the DR site. |
+| **MACsec** | A layer 2 encryption standard. Direct Link Dedicated supports it at selected PoPs. |
+| **VRF** | Virtual routing and forwarding, a separate routing table. Direct Link 2 puts your account in a VRF. |
+| **ECMP** | Equal-cost multi-path routing, which spreads traffic over several equal paths. |
+| **Graceful Restart** | A BGP feature that keeps routes while a neighbour restarts. It can delay BFD failover. |
+
+---
+
+## Decision tree
+
+```
+Q1: Are prod and DR in different IBM Cloud regions?
+    │
+    ├── No → consider single-DL + VPN backup (Option C). Skip to Q3.
+    │
+    └── Yes → continue.
+
+Q2: Can a second physical DL be cost-justified?
+    │
+    ├── No  → Option C (single DL + VPN backup). Document the throughput
+    │         constraint during DL outage in the DR runbook. Skip to Q3.
+    │
+    └── Yes → continue to Q2.5.
+
+Q2.5: Is loss of the TGW's home region tolerable?
+      (i.e. if the IBM region hosting the global TGW fails entirely, can
+       you wait for IBM to restore it — control-plane RTO < 1 hour per
+       IBM's published targets — before the DR runbook can be executed?
+       During that window, the TGW API is unreachable and the /32 flip
+       cannot be run.)
+    │
+    ├── Yes → Option B (dual DL, one per region, single global TGW).
+    │         Default choice for prod/DR.
+    │
+    └── No  → Option D (mirrored TGWs, one per region, dual DL).
+              Adds one extra global TGW + IaC discipline to keep both
+              TGWs in lockstep. Required for tier-0 / regulated workloads
+              with contractual region-loss continuity commitments.
+
+Q3: Is MACsec compliance required?
+    │
+    ├── No  → Connect or Dedicated; Connect typically faster + cheaper.
+    │
+    └── Yes → Dedicated only, in a MACsec-supporting PoP
+              (Chennai, Dallas, Madrid, Montreal, Toronto, Mumbai).
+
+Q4: Do you need >10 Gbps single-flow throughput?
+    │
+    ├── No  → Connect is fine (sub-divides cleanly into VXCs).
+    │
+    └── Yes → Dedicated 100 Gbps (selected PoPs) or aggregate multiple Connects.
+
+Q5: Lead time tolerance?
+    │
+    ├── Tight (days) → Connect with an existing partner.
+    │
+    └── Slack (weeks) → either; Dedicated is the long pole if chosen.
+```
+
+---
+
+## Gotchas
+
+| Gotcha | Detail | Mitigation |
+|---|---|---|
+| **No BGP communities, MED, local-pref on IBM side** | Only AS-prepend works on IBM's side | Engineer all IBM-direction TE via prepend; do other tricks on your CER side |
+| **First-to-advertise tie-break** | When AS path lengths are equal, IBM prefers the oldest learned BGP session | Don't rely on equal-length path selection; always make one side longer via prepend |
+| **ECMP reality** | "ECMP across two DLs" works *into* IBM Cloud, not *out of* it. Two 10G DLs ≠ 20G | Don't size for ECMP gain; treat second DL as failover capacity, not bandwidth aggregation |
+| **MTU 1500 cap on standard DL** | VPC supports 9000 internally but DL traffic is 1500 | Size TCP MSS, plan replication throughput |
+| **MACsec PoP availability** | Six PoPs only as of latest doc | Check live PoP list before architecting |
+| **BFD + Graceful Restart conflict** | IBM has GR helper enabled. If your CER also has GR, BFD-detected failures wait 300s before route withdrawal | Disable GR on your CER for this BGP session, or accept slow failover |
+| **No IPv6 BGP** | Session is IPv4 only — even for v6 traffic | Plan a small IPv4 management range for the link |
+| **No QoS** | IBM cannot guarantee DSCP/MPLS class treatment end-to-end | Use a private-MPLS overlay from your carrier, not DL, if you need QoS |
+| **DL Dedicated is access-mode** | No 802.1Q on the IBM-side switchport | Use Connect (VXC per VLAN) or buy more Dedicated ports for multiple VLANs |
+| **Cannot backhaul** | IBM forbids using the IBM backbone to carry traffic between two on-prem sites | Don't design "site-to-site via IBM PoPs"; use your own WAN |
+| **VRF conflict with IBM SSL/IPsec VPN** | DL2 forces your account into a VRF; IBM's managed SSL/IPsec VPN services aren't VRF-compatible | Run your own VPN on a VSI, or use VPN-for-VPC with VRF caveats |
+| **Lead time** | 30–60 days end-to-end; carrier circuit is the long pole | Order both DLs together — can't compress with money |
+| **Billing onset** | Billing starts when BGP comes up OR 30 days post-order, whichever first | Don't sit on a half-built circuit |
+| **ASN reservations** | Long blocked-list including IBM's `13884` and some 4-byte ranges | Pick once, check against the reserved list |
+| **Connect 100 Mbps caveat** | Not available with Equinix Exchange or Connect Equinix | Step up to 200 Mbps or use a different partner |
+| **One global TGW per VPC** | A VPC (also DL, also classic) can attach to **multiple local** TGWs but **only one global** TGW at a time. API rejects a second global attachment with `invalid_state: The requested network is already connected to an existing transit gateway`. ([source](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-helpful-tips)) | Sandbox / second-purpose global TGWs cannot share a hub VPC with the production global TGW. See the note in [Option D](./05-dl2-options-c-and-d.md) for the impact on Option D mirroring. |
+
+---
+
+## Layering on the same-CIDR `/32` pattern
+
+Adding Direct Link 2 to a working same-CIDR design changes only the connections, the route filters on the Direct Link side and the AS-path prepending. The VPC filters, the `/32` routes and the withdraw-before-advertise order stay the same. [Filter Direct Link and Transit Gateway routes for DR](./06-dl2-filters-and-32-routes.md) lists what stays and what is new.
+
+## Limits and quotas
+
+(Numbers change; verify against the live IBM Cloud limits doc before sizing.)
+
+| Limit | Typical default | Bump path |
+|---|---|---|
+| Prefixes per TGW connection | a few hundred (per-connection, separately for VPC vs DL) | Quota request |
+| BGP sessions per DL | 1 (one IBM XCR per circuit) | Order more circuits |
+| Connect VXCs per partner connection | partner-defined | Through your partner's portal |
+| Maximum DLs per global TGW | high (rarely binds) | Quota request |
+| Routes the global TGW will propagate cross-region | high | Verify against live limit |
+| Global TGW attachments per VPC / DL / classic | **1 (hard)** ([source](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-helpful-tips)) | Not bumpable; redesign required (see [Option D](./05-dl2-options-c-and-d.md)) |
+| Local TGW attachments per VPC / DL / classic | many ([source](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-helpful-tips)) | Quota request if hit |
+
+### IBM-published RTO targets for Transit Gateway
+
+These are *targets* IBM publishes for the TGW service, not contractual SLAs. Useful for honest capacity / runbook planning when a customer-side RTO commitment must be met.
+
+| Failure type | IBM-targeted RTO |
+|---|---|
+| Control plane availability | < 1 hour |
+| Data path failover (intra-region) | < 5 min |
+| Data path failover (inter-region) | < 15 min |
+| Portal / API access | < 1 hour |
+| Configuration restoration | < 4 hours |
+
+Source: [Understanding HA and DR for IBM Cloud Transit Gateway](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-ha-dr-transit-gateway).
+
+IBM's Transit Gateway HA/DR documentation advises preserving the output of `ibmcloud tg gateways` and `ibmcloud tg connections <id>` as a recovery aid in case full re-creation is needed. Treat these snapshots as part of the backup surface — ideally produced as a CI artefact or read by a drift-detection job, not a manual habit.
+
+For an Option D mirrored-TGW deployment, the < 15 min inter-region target is the relevant number for the TGW layer; on-prem BGP convergence (BFD + AS-path settling) typically lands well inside that window if BFD is configured as described in [Plan redundant Direct Link 2 for on-premises to VPC DR](./03-networking-dl2.md).
+
+---
+
+---
+
+## Next steps
+
+No further pages in this series. Return to [Design same-CIDR active/passive DR with RackWare on VPC](./01-dr-with-rmm.md).
+
+## Where these come from
+
+- IBM Cloud, [Planning your IBM Cloud Transit Gateway deployment](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-helpful-tips)
+- IBM Cloud, [Understanding HA and DR for IBM Cloud Transit Gateway](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-ha-dr-transit-gateway)
+- IBM Cloud, [Direct Link documentation](https://cloud.ibm.com/docs/dl)
