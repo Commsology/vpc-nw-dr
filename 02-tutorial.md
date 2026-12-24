@@ -26,7 +26,7 @@ You need:
 - Room for three more Transit Gateways: two in the production region and one in the DR region. IBM Cloud limits the number of Transit Gateways per region, so count the ones you already have.
 - On your computer: `bash`, `jq`, `ssh-keygen`, `curl`, `ping`, an OpenVPN client, and the IBM Cloud CLI with the `is`, `tg` and `sl` plugins. The script checks each one and stops with a message if it is missing. For `sl` the message gives the command `ibmcloud plugin install infrastructure-service`.
 - A CLI session: run `ibmcloud login` first. The script selects each region itself.
-- The script [dr-proto.sh](dr-proto.sh) and the settings file [env.example](env.example). Download both from this page, or from <https://github.com/commsology/vpc-nw-dr> where the settings file is named `.env.example`. Keep them in one empty folder. Make the script executable with `chmod +x dr-proto.sh`, and run every command in this page from that folder.
+- The script [dr-proto.sh](dr-proto.sh) and the settings file [env.example](.env.example). Download both from this page, or from <https://github.com/commsology/vpc-nw-dr> where the settings file is named `.env.example`. Keep them in one empty folder. Make the script executable with `chmod +x dr-proto.sh`, and run every command in this page from that folder.
 
 The script prints its own cost estimate with `./dr-proto.sh help`: about 10 to 12 US dollars a day while everything runs. Delete the resources in Step 9 when you finish.
 
