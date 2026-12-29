@@ -10,7 +10,7 @@ By the end of this tutorial you will have:
 - Four test VSIs, two per side at `.15` and `.20`, and a stand-in for the RackWare server (RMM).
 - Three Transit Gateways: one global gateway between the two VPCs, and one local gateway in each region that connects the VPC to your VPN entry point.
 - A Classic VSI that runs OpenVPN, so your computer can reach the test VSIs.
-- Walked a baseline, a selective `/32` failover and a full failover, checking each with one curl command.
+- A baseline, a selective `/32` failover and a full failover that you have walked and checked with `curl`.
 
 ![Same-CIDR DR prototype: a global Transit Gateway with a connection to the production VPC with two test servers, and a connection to the DR VPC with two test servers on the same addresses and a stand-in RMM](./diagrams/same-cidr-prototype.drawio.svg)
 
@@ -23,12 +23,12 @@ By the end of this tutorial you will have:
 You need:
 
 - An **IBM Cloud account** that can create resource groups, VPCs, Transit Gateways, virtual server instances, security groups, public gateways and SSH keys, and that can order a Classic virtual server.
-- Room for three more Transit Gateways: two in the production region and one in the DR region. IBM Cloud limits the number of Transit Gateways per region, so count the ones you already have.
-- On your computer: `bash`, `jq`, `ssh-keygen`, `curl`, `ping`, an OpenVPN client, and the IBM Cloud CLI with the `is`, `tg` and `sl` plugins. The script checks each one and stops with a message if it is missing. For `sl` the message gives the command `ibmcloud plugin install infrastructure-service`.
+- Room for three more Transit Gateways: two in the production region and one in the DR region. The default limit is 5 gateways per region and 10 per account ([Transit Gateway quotas and service limits](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-service-limits), read 28 December 2026), so count the ones you already have.
+- On your computer: `bash`, `jq`, `ssh-keygen`, `curl`, `ping`, an OpenVPN client, and the IBM Cloud CLI with the `is`, `tg` and `sl` plugins. The script checks for `ibmcloud`, `jq` and the three plugins, and stops with a message if one is missing.
 - A CLI session: run `ibmcloud login` first. The script selects each region itself.
 - The script [dr-proto.sh](dr-proto.sh) and the settings file [env.example](.env.example). Download both from this page, or from <https://github.com/commsology/vpc-nw-dr> where the settings file is named `.env.example`. Keep them in one empty folder. Make the script executable with `chmod +x dr-proto.sh`, and run every command in this page from that folder.
 
-The script prints its own cost estimate with `./dr-proto.sh help`: about 10 to 12 US dollars a day while everything runs. Delete the resources in Step 9 when you finish.
+The script prints its own cost estimate with `./dr-proto.sh help`: about 10 to 12 US dollars a day while everything runs. Delete the resources when you finish, as described in [Clean up](#clean-up).
 
 > **Heads up: `RMM_MODE=catalog`.** Setting that variable deploys the real RackWare DR Marketplace tile, which is billed. The default, `pretend`, is a plain Ubuntu VSI that stands in for it. Do the tutorial on `pretend` first.
 
@@ -48,7 +48,7 @@ The script prints its own cost estimate with `./dr-proto.sh help`: about 10 to 1
 
 ## Step 1: Configure
 
-Copy the example file and open it:
+Copy the example file and open it. The file downloaded from this page is named `env.example`. In a clone of the repository it is named `.env.example`, so use that name in the first command.
 
 ```bash
 cp env.example .env
@@ -225,7 +225,7 @@ The output shows `vsi-dr-15` for `10.50.10.15` and `vsi-dr-20` for `10.50.10.20`
 
 To walk all three scenarios in one command, run `./dr-proto.sh demo`. It applies scenarios 1, 2 and 3, waits 120 seconds after each, curls both addresses and prints `scenario <n> PASS` or `scenario <n> mismatch`. It takes a little over 6 minutes.
 
-To measure packet loss, run `./dr-proto.sh failover`. With no argument it moves to the opposite side, with `prod` it applies scenario 1, and with `dr` it applies scenario 3. A background ping runs at 0.2-second intervals while it works. After 30 seconds it prints the time the change took and the number of pings sent, received and lost.
+To move the whole `/24` with one command, run `./dr-proto.sh failover`. With no argument it moves to the opposite side, with `prod` it applies scenario 1, and with `dr` it applies scenario 3. A background ping runs while it works, and the command prints a ping count 30 seconds after the change. Do not read that count as packet loss: a local gateway filter change can take longer than 30 seconds to arrive, and the count can miss lost pings.
 
 ---
 
@@ -251,7 +251,7 @@ Then run `./dr-proto.sh teardown-dr`, set `RMM_MODE=catalog` in `.env`, and run 
 
 `teardown` runs `teardown-dr` and then `teardown-network`. Each waits 5 seconds before it starts. Together they delete the VSIs, the routes and the advertisement tables, the public gateway, the subnets, the security groups, the Classic VSI and its security group, the three Transit Gateways, the VPCs, the SSH keys and the resource group `dr-proto-rg`. The script keeps the local key pair in `./.dr-proto/` and `dr-proto-client.ovpn`. Delete them yourself, and remove the profile from your OpenVPN client.
 
-Check the result with `./dr-proto.sh status`. It lists `(none)` for each Transit Gateway and for the Classic VSI. A public gateway delete can log `pgw delete failed` and finish a moment later. If the resource group is not deleted because something is still in it, the script prints a warning. Look in the IBM Cloud console for what remains.
+A full `teardown` has no recorded end-to-end run, so check the result. Run `./dr-proto.sh status`, and look in the IBM Cloud console for anything left. It lists `(none)` for each Transit Gateway and for the Classic VSI. A public gateway delete can log `pgw delete failed` and finish a moment later. If the resource group is not deleted because something is still in it, the script prints a warning. Look in the IBM Cloud console for what remains.
 
 ## Troubleshooting
 

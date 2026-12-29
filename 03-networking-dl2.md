@@ -34,11 +34,11 @@ Direct Link 2 (DL2) is IBM Cloud's L3, BGP-only private-circuit service. It come
 
 **The single fact that dominates every redundancy design:** DL2 only honours **AS-path prepending** as a BGP traffic-engineering knob on the IBM side. Local-preference, MED, and BGP communities have **no effect** on IBM's path selection. Anything you want to do beyond AS-prepending has to happen on your customer-edge router (CER), not IBM's.
 
-For active/passive DR with same-CIDR VPCs and `/32` failover (see [Design same-CIDR active/passive DR with RackWare on VPC](./01-dr-with-rmm.md)):
+In this design production advertises one `/24`. A `/32` is added only to fail over a single server (see [Design same-CIDR active/passive DR with RackWare on VPC](./01-dr-with-rmm.md)). For that design:
 
-- **Best fit for most prod/DR estates:** **Option B** — one DL per region, both attached to the same global TGW. Same monthly cost as Option A, dramatically better blast radius, and **failover happens automatically as a side-effect of the `/32` flip** — no BGP changes during cutover.
+- **Best fit for most prod/DR estates:** **Option B** — one DL per region, both attached to the same global TGW. Same monthly cost as Option A, dramatically better blast radius, and **a failover needs no BGP changes**, whether it moves one server (a `/32`) or the whole `/24`.
 - **Cost-optimised:** **Option C** — single DL + VPN backup (IBM-published TGW use-case 10). Right when a second physical circuit can't be cost-justified; accept VPN throughput during failover.
-- **Highest resilience (region-loss DR):** **Option D** — mirrored TGWs, one per region, each with its own DL. Covers loss of the region hosting the TGW itself, which Options A–C do not. Higher operational overhead (TGW configuration replicated across two regions); aligns with IBM's published mitigation for full-region TGW outage.
+- **Highest resilience (region-loss DR):** **Option D** — mirrored TGWs, one per region, each with its own DL. Covers loss of the region hosting the TGW itself, which Options A–C do not. Higher operational overhead (TGW configuration replicated across two regions); aligns with IBM's published mitigation for full-region TGW outage. Before you choose it, read [the check in Option D](./05-dl2-options-c-and-d.md): IBM may reject the second global gateway attachment.
 - **Avoid for prod/DR:** Single DL serving both regions cross-region. Half-redundancy with correlated failure.
 
 ---

@@ -34,7 +34,7 @@ Read [Plan redundant Direct Link 2 for on-premises to VPC DR](./03-networking-dl
 Both options assume:
 - `vpc-prod` in Region A (for example eu-de, Frankfurt), `vpc-dr` in Region B (for example eu-gb, London)
 - Both VPCs attached to one **global** Transit Gateway
-- Same-CIDR `/24` in both VPCs, prefix-filtered at TGW; active site advertises a `/32` host route
+- Same-CIDR `/24` in both VPCs, prefix-filtered at TGW; the production VPC advertises the `/24`, and the DR VPC advertises a `/32` host route only while that server is failed over
 - On-prem ASN: `65001` (private 2-byte; not in IBM's blocked list)
 - IBM XCR uses ASN **`13884`** by default
 
@@ -45,7 +45,7 @@ Two physical DLs land in the **same** PoP but on different cross-connect routers
 **Covers:** single XCR failure, single cross-connect cut, single optic fail.
 **Doesn't cover:** PoP-wide outage, regional outage, IBM TGW regional outage, Region-A loss.
 
-**BGP design:** AS-prepend on DL-B for symmetric traffic engineering — DL-A active, DL-B standby. Both DLs see the active site's `/32` from the same TGW.
+**BGP design:** AS-prepend on DL-B for symmetric traffic engineering — DL-A active, DL-B standby. Both DLs get the same routes from the one TGW: the `/24`, plus a `/32` for each server that is failed over.
 
 **Cost:** 2× port + 2× cross-connect. Same shape as Option B.
 
@@ -55,12 +55,12 @@ Two physical DLs land in the **same** PoP but on different cross-connect routers
 
 ## Option B — Dual DL, one per region (best fit for prod/DR)
 
-![Option B: one Direct Link per region on one global Transit Gateway, with the production /32 advertised and the DR /32 silent](./diagrams/dual-region-dl.drawio.svg)
+![Option B: one Direct Link per region on one global Transit Gateway, with the production /24 advertised and the DR /24 denied](./diagrams/dual-region-dl.drawio.svg)
 
 Two physical DLs, one terminating in each region's PoP, both attached to the same global TGW.
 
 **Covers:** XCR fail, PoP fail, region-A workload outage, region-B workload outage (the VPC and DL in the failed region).
-**Doesn't cover:** **loss of the region hosting the global TGW itself.** Per IBM's [HA/DR docs for Transit Gateway](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-ha-dr-transit-gateway), TGW is a *regional* service — global TGWs hold cross-region connections, but the TGW resource lives in one region and goes down with it. If you lose the TGW's home region, the TGW API is unreachable and the `/32` flip cannot be executed; the runbook breaks at the moment you need it. IBM's published mitigation is a mirrored TGW in a second region — see [Option D](./05-dl2-options-c-and-d.md). Also doesn't cover total IBM Cloud control-plane outage (residual risk; cannot defend against this with cloud-native tooling).
+**Doesn't cover:** **loss of the region hosting the global TGW itself.** Per IBM's [HA/DR docs for Transit Gateway](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-ha-dr-transit-gateway), TGW is a *regional* service — global TGWs hold cross-region connections, but the TGW resource lives in one region and goes down with it. If you lose the TGW's home region, the TGW API is unreachable and the prefix filters cannot be changed, so a full failover cannot be run; the runbook breaks at the moment you need it. IBM's published mitigation is a mirrored TGW in a second region — see [Option D](./05-dl2-options-c-and-d.md). Also doesn't cover total IBM Cloud control-plane outage (residual risk; cannot defend against this with cloud-native tooling).
 
 ### BGP design — IBM side advertises
 - DL-A (Region A PoP): vpc-prod prefixes WITHOUT prepend; vpc-dr prefixes WITH 3× prepend
@@ -70,18 +70,23 @@ Two physical DLs, one terminating in each region's PoP, both attached to the sam
 - DL-A: no prepend on prefixes that normally exit via Region A's PoP
 - DL-B: 3× prepend on those same prefixes (used only when DL-A is down)
 
-### Failover during a `/32` flip (the elegant property)
+### Failover without a BGP change
 
-1. Operator runs the existing `/32` flip: `--advertise true` on the dr-side route, `--advertise false` on the prod-side route.
-2. TGW reconverges.
-3. **The DL-A connection no longer learns the `/32` from prod** (prod isn't advertising it anymore).
-4. **The DL-B connection now learns the `/32` from dr** (dr is advertising it).
-5. On-prem still receives the `/32`, but only via DL-B. Traffic shifts to DL-B automatically.
-6. **No BGP-config change needed during cutover.** AS-prepend rules are static; the path selection follows the TGW route propagation, which follows the `/32` flip.
+To fail over a single server:
 
-This is why Option B is the best fit: failover automation is *less* code than Option A because the network design directly drives DL path selection.
+1. The operator sets `--advertise true` on that server's `/32` route in the DR VPC. Nothing changes on the production side.
+2. The TGW adds the `/32` next to the production `/24`.
+3. Both DL connections learn the `/32`, because one global TGW serves both.
+4. On-premises sends that one address to DR by longest-prefix match. Every other address stays on the production `/24`.
+5. Under the Option B prepend rules, the `/32` is a vpc-dr prefix, so DL-B offers the shorter path and carries it.
 
-**Edge case worth testing:** Partial Region-A failure where the prod VSI is up but the on-prem PoP-A reachability is broken. On-prem won't learn the `/32` from DL-A (circuit down). Will it learn from DL-B? Yes — global TGW propagates the `/32` to both DL connections. AS-prepend on DL-B for prod prefixes biases against DL-B normally, but with DL-A down, DL-B becomes the only path, and the longer AS-path is the only AS-path. Failover happens.
+To roll back, the operator sets `--advertise false` on the same route.
+
+To fail over the whole range, the operator denies the `/24` on the production VPC connection, then removes the deny from the DR VPC connection. The `/24` that on-premises learns now leads to the DR VPC.
+
+Neither failover needs a BGP change. The prepend rules are static, and on-premises follows the routes that the TGW passes on.
+
+**Edge case worth testing:** a partial Region-A failure, where the production VSI is up but on-premises cannot reach PoP-A. On-premises learns nothing from DL-A while that circuit is down. It still learns every route from DL-B, because the global TGW passes them to both DL connections. The AS-prepend on DL-B for production prefixes normally biases against DL-B. With DL-A down, DL-B is the only path, so traffic uses it.
 
 **Cost:** 2× port + 2× cross-connect. Same shape as Option A but vastly better blast radius.
 

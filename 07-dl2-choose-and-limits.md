@@ -46,13 +46,15 @@ Q2.5: Is loss of the TGW's home region tolerable?
       (i.e. if the IBM region hosting the global TGW fails entirely, can
        you wait for IBM to restore it — control-plane RTO < 1 hour per
        IBM's published targets — before the DR runbook can be executed?
-       During that window, the TGW API is unreachable and the /32 flip
-       cannot be run.)
+       During that window, the TGW API is unreachable and the prefix
+       filters cannot be changed, so a full failover cannot be run.)
     │
     ├── Yes → Option B (dual DL, one per region, single global TGW).
     │         Default choice for prod/DR.
     │
     └── No  → Option D (mirrored TGWs, one per region, dual DL).
+              Read the check in the Option D section first: IBM may
+              reject the second global attachment.
               Adds one extra global TGW + IaC discipline to keep both
               TGWs in lockstep. Required for tier-0 / regulated workloads
               with contractual region-loss continuity commitments.
@@ -108,17 +110,21 @@ Adding Direct Link 2 to a working same-CIDR design changes only the connections,
 
 ## Limits and quotas
 
-(Numbers change; verify against the live IBM Cloud limits doc before sizing.)
+Default limits from IBM's [Transit Gateway quotas and service limits](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-service-limits), read 28 December 2026. Check that page before you size a design. To raise a limit, open an IBM Support case.
 
-| Limit | Typical default | Bump path |
+| Limit | Default | Bump path |
 |---|---|---|
-| Prefixes per TGW connection | a few hundred (per-connection, separately for VPC vs DL) | Quota request |
+| Transit Gateways | 10 per account, 5 per region | IBM Support case |
+| Connections per gateway | 10 VPC, 5 classic, 5 Direct Link | IBM Support case |
+| Prefixes per connection | 50 for VPC; 120 for Direct Link, classic and GRE | IBM Support case |
+| Connections with prefix filters | 2 per gateway | IBM Support case |
+| Prefix filters per connection | 10 | IBM Support case |
 | BGP sessions per DL | 1 (one IBM XCR per circuit) | Order more circuits |
 | Connect VXCs per partner connection | partner-defined | Through your partner's portal |
-| Maximum DLs per global TGW | high (rarely binds) | Quota request |
-| Routes the global TGW will propagate cross-region | high | Verify against live limit |
 | Global TGW attachments per VPC / DL / classic | **1 (hard)** ([source](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-helpful-tips)) | Not bumpable; redesign required (see [Option D](./05-dl2-options-c-and-d.md)) |
 | Local TGW attachments per VPC / DL / classic | many ([source](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-helpful-tips)) | Quota request if hit |
+
+On a VPC connection, the 50-prefix default limits how many single servers can be failed over at once, because each takes a `/32`. It does not limit how many servers the design holds: in steady state the whole range is one `/24`.
 
 ### IBM-published RTO targets for Transit Gateway
 

@@ -1,6 +1,6 @@
 # Filter Direct Link and Transit Gateway routes for DR
 
-Place route filters on Direct Link and Transit Gateway so on-premises learns only the active site's /32 host routes in a same-CIDR DR design.
+Place route filters on Direct Link and Transit Gateway so on-premises learns the active site's /24, plus a /32 only for each failed-over server.
 
 ![Filters between on-premises and the VSI: Direct Link route filters, Transit Gateway connection filters and the VPC route advertise flag](./diagrams/filter-and-32-layering.drawio.svg)
 
@@ -49,36 +49,45 @@ Three independent filtering layers between an on-prem device and a VPC VSI:
    - There is **no "outbound from TGW to DL"** filter — you cannot hide a TGW-known prefix from the DL connection at this layer; you must hide it at the **VPC connection** prefix filter or at the **DL export** filter.
 
 3. **TGW prefix filters on the VPC connections** (the existing same-CIDR design):
-   - `--action deny --prefix 10.50.10.0/24 --ge 24 --le 24` — blocks the overlapping `/24` from entering TGW from each VPC.
-   - `--action permit --prefix 10.50.10.0/24 --ge 32 --le 32 --before <deny-id>` — lets the `/32`s through.
+   - `--action deny --prefix 10.50.10.0/24 --ge 24 --le 24` — blocks the overlapping `/24` from entering TGW. It sits on the DR connection in normal operation, and on the production connection during a full failover.
+   - `--action permit --prefix 10.50.10.0/24 --ge 32 --le 32 --before <deny-id>` — lets the `/32`s through. It is added on the DR connection for single-server failover, and can stay in place afterwards.
    - **These remain unchanged when DL is added.** The same-CIDR design is independent of the on-prem connectivity layer.
 
-### Concrete walkthrough: active VSI in vpc-prod
+### Walkthrough: steady state and failover
 
-Active `10.50.10.15` in vpc-prod (`/32` advertised, `/24` filtered out by deny rule). DR site silent.
+In steady state, production advertises one route for the whole range, `10.50.10.0/24`, and no `/32` is advertised. The deny `/24` on the DR connection keeps the DR copy out of the TGW.
 
 On-premises learns these prefixes from the Direct Link:
 
 | Prefix | Why |
 |---|---|
-| `10.50.10.15/32` | vpc-prod advertises it (`--advertise true`); TGW permit-`/32` rule lets it through; DL connection sees it; IBM exports to CER. |
-| `10.50.10.0/24` from vpc-prod | **Blocked** by TGW deny-`/24`. On-prem never learns it. |
-| `10.50.10.0/24` from vpc-dr | Same — blocked. |
+| `10.50.10.0/24` from vpc-prod | The VPC address prefix is advertised to the TGW; the production connection has no filter; the DL connection sees it; IBM exports it to the CER. |
+| `10.50.10.0/24` from vpc-dr | **Blocked** by the deny `/24` on the DR connection. |
+| `10.50.10.15/32` | Not advertised by either VPC. |
 | Other VPC prefixes (hub, mgmt) | Inherited via TGW unless filtered. Use DL export filter or TGW deny on those VPC connections if you want narrower visibility. |
 
-**Failover** — `/32` withdrawn from prod, advertised in dr:
+**Single-server failover** — the `/32` is advertised in vpc-dr:
 
 | Prefix | Where it now comes from |
 |---|---|
-| `10.50.10.15/32` | DL learns from vpc-dr (via TGW). On-prem now sends to DR side. |
+| `10.50.10.15/32` | DL learns it from vpc-dr (via TGW). On-prem now sends that address to the DR side. |
+| `10.50.10.0/24` | Still from vpc-prod. Every other address stays on production. |
 
-**No DL-side filter changes needed for failover.** The whole flip lives in the VPC routing tables.
+**Full failover** — the `/24` is denied on the production connection and the deny is removed from the DR connection:
+
+| Prefix | Where it now comes from |
+|---|---|
+| `10.50.10.0/24` | DL learns it from vpc-dr (via TGW). |
+
+**No DL-side filter changes are needed for either failover.** With the permit `/32` rule in place, a single-server failover changes only the DR VPC routing table. A full failover changes only the TGW prefix filters on the VPC connections.
 
 ### Equal-length path tie-break
 
 IBM doc on AS prepends notes: *"If duplicate route prefixes are received with the same AS path length from different origin routers, IBM Cloud gives preference to the oldest route received."*
 
-For the `/32` failover this means: if you ever advertise the `/32` from both VPCs simultaneously (advertise on DR *before* withdrawing on prod), TGW will keep the **prod-side entry** because it learned that one first. **Your runbook ordering — withdraw prod first, advertise DR second — matters in production.** A brief overlap can go unnoticed in a lab with no real load; in production it is the failure mode that recreates the same-CIDR collision the design exists to prevent.
+For a full failover this applies to the `/24`. If the DR `/24` is let in before the production `/24` is denied, both VPCs offer the same prefix. TGW will then keep the **prod-side entry** because it learned that one first. **Your runbook ordering — deny production first, allow DR second — matters in production.** A brief overlap can go unnoticed in a lab with no real load; in production it is the failure mode that recreates the same-CIDR collision the design exists to prevent.
+
+A single-server failover has no such overlap, because production advertises no `/32`.
 
 ---
 
@@ -88,8 +97,8 @@ For the `/32` failover this means: if you ever advertise the `/32` from both VPC
 To put it together — what changes vs. what stays the same when you add DL2 to a working same-CIDR DR setup:
 
 **Stays the same** (DL is transparent to these):
-- TGW VPC-connection prefix filters (deny `/24`, permit `/32`s)
-- VPC custom routes with `advertise=true`
+- TGW VPC-connection prefix filters (deny `/24` on the standby side, permit `/32`s on the DR side)
+- `/32` VPC custom routes, set to `advertise=true` only while a server is failed over
 - The three operational states (steady / DR-test / full failover) and the runbook flips
 - RMM placement, replication architecture, mgmt-plane CIDRs
 - The withdraw-before-advertise ordering

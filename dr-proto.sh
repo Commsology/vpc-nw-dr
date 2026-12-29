@@ -3,8 +3,8 @@
 #
 # v2 architecture: laptop OpenVPN → Classic Infrastructure VSI → TGW Local
 # → VPC; a third TGW (Global) connects the two regional VPCs cross-region.
-# Same-IP DR is demonstrated by /32 longest-prefix-match advertisement on
-# TGW Global between vpc-prod and vpc-dr.
+# Same-IP DR is demonstrated by /32 longest-prefix-match advertisement and
+# prefix filters on the two local gateways.
 #
 # Subcommands:
 #   build-network | test-network | build-dr | scenario <1|2|3> | test |
@@ -65,7 +65,7 @@ RMM_MODE="${RMM_MODE:-pretend}"
 
 # Synthetic-dataset size on each prod VSI's /data volume (GiB). The churn
 # generator rewrites ~5%/hr (scattered 1MB writes, fired by systemd timer
-# every 5 min). See 02-tutorial.md §3.5.
+# every 5 min). See 02-tutorial.md, step 5.
 CHURN_DATASET_GB="${CHURN_DATASET_GB:-10}"
 
 # RackWare DR catalog tile (v7.4.14, paid/paygo). Only used if RMM_MODE=catalog.
@@ -149,7 +149,7 @@ require_cli() {
   command -v jq >/dev/null || die "jq not found"
   ibmcloud is help >/dev/null 2>&1 || die "ibmcloud 'is' plugin not installed"
   ibmcloud tg help >/dev/null 2>&1 || die "ibmcloud 'tg' plugin not installed"
-  ibmcloud sl help >/dev/null 2>&1 || die "ibmcloud 'sl' (Classic) plugin not installed — install: ibmcloud plugin install infrastructure-service"
+  ibmcloud sl help >/dev/null 2>&1 || die "ibmcloud 'sl' (Classic) plugin not installed — install: ibmcloud plugin install sl"
 }
 
 target_region() {
@@ -1327,7 +1327,7 @@ set_advertise() {
 }
 
 # ============================================================================
-# TGW prefix filters (per scenario — applied on TGW Global's VPC attachments)
+# TGW prefix filters (permanent deny on Global; per scenario on the Local VPC connections)
 # ============================================================================
 clear_filters() {
   local tgw_id="$1" conn_id="$2"
@@ -1851,20 +1851,19 @@ cmd_status() {
         "  ['"$r"'] \(.name) [\(.status)] ips=\($ips)"' || true
   done
   echo
-  echo "Active scenario filters (on $TGW_GLOBAL_NAME VPC connections):"
-  local tgw_id; tgw_id=$(get_tgw_id_by_name "$TGW_GLOBAL_NAME")
-  if [ -n "$tgw_id" ]; then
-    for cn in "$CONN_VPC_PROD_GLOBAL" "$CONN_VPC_DR_GLOBAL"; do
-      local cid
-      cid=$(ibmcloud tg connections "$tgw_id" --output json | jq -r --arg n "$cn" '.[]|select(.name==$n)|.id')
-      [ -z "$cid" ] && continue
-      local f
-      f=$(ibmcloud tg prefix-filters "$tgw_id" "$cid" --output json 2>/dev/null | \
-        jq -r '.[] | "    \(.action) \(.prefix) ge=\(.ge // "-") le=\(.le // "-")"')
-      echo "  $cn:"
-      [ -n "$f" ] && echo "$f" || echo "    (no filters)"
-    done
-  fi
+  echo "Active scenario filters (on the local gateways' VPC connections):"
+  for pair in "$TGW_LOCAL_PROD_NAME:$CONN_VPC_PROD_LOCAL" "$TGW_LOCAL_DR_NAME:$CONN_VPC_DR_LOCAL"; do
+    local tgw_id; tgw_id=$(get_tgw_id_by_name "${pair%%:*}")
+    [ -z "$tgw_id" ] && continue
+    local cn="${pair##*:}" cid
+    cid=$(ibmcloud tg connections "$tgw_id" --output json | jq -r --arg n "$cn" '.[]|select(.name==$n)|.id')
+    [ -z "$cid" ] && continue
+    local f
+    f=$(ibmcloud tg prefix-filters "$tgw_id" "$cid" --output json 2>/dev/null | \
+      jq -r '.[] | "    \(.action) \(.prefix) ge=\(.ge // "-") le=\(.le // "-")"')
+    echo "  $cn:"
+    [ -n "$f" ] && echo "$f" || echo "    (no filters)"
+  done
   echo
   echo "/32 advertised state (on TGW advert RT):"
   for pair in "$REGION_PROD:$VPC_PROD" "$REGION_DR:$VPC_DR"; do
@@ -1883,7 +1882,7 @@ cmd_status() {
 detect_active() {
   local tgw_id="$1"
   local prod_conn has_deny
-  prod_conn=$(ibmcloud tg connections "$tgw_id" --output json | jq -r --arg n "$CONN_VPC_PROD_GLOBAL" '.[]|select(.name==$n)|.id')
+  prod_conn=$(ibmcloud tg connections "$tgw_id" --output json | jq -r --arg n "$CONN_VPC_PROD_LOCAL" '.[]|select(.name==$n)|.id')
   has_deny=$(ibmcloud tg prefix-filters "$tgw_id" "$prod_conn" --output json 2>/dev/null | \
     jq -r '[.[]|select(.action=="deny" and .ge==24 and .le==24)] | length')
   if [ "$has_deny" = "0" ]; then echo "prod"; else echo "dr"; fi
@@ -1892,8 +1891,8 @@ detect_active() {
 cmd_failover() {
   require_cli
   local target="${1:-}"
-  local tgw_id; tgw_id=$(get_tgw_id_by_name "$TGW_GLOBAL_NAME")
-  [ -z "$tgw_id" ] && die "TGW Global missing"
+  local tgw_id; tgw_id=$(get_tgw_id_by_name "$TGW_LOCAL_PROD_NAME")
+  [ -z "$tgw_id" ] && die "TGW Local prod missing"
   if [ -z "$target" ]; then
     local cur; cur=$(detect_active "$tgw_id")
     if [ "$cur" = "prod" ]; then target="dr"; else target="prod"; fi
@@ -2106,7 +2105,7 @@ Subcommands:
                                 Classic VSI w/ OpenVPN (~25 min). Writes $OVPN_PATH.
   test-network                  Ping repl VSIs + cross-region prod↔dr via TGW Global
   build-dr                      T2 overlay: prod-plane subnets/SGs/VSIs, RMM, /32 routes
-  scenario <1|2|3>              Apply prefix filters on TGW Global:
+  scenario <1|2|3>              Apply prefix filters on the local gateways:
                                   1 = prod /24 only (DR silent)
                                   2 = prod /24 + DR /32 for .15 (LPM steals .15)
                                   3 = DR /24 only (prod silent)

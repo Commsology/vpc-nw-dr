@@ -46,11 +46,11 @@ Both work because the two VPCs hold the **same** production CIDR (`10.50.10.0/24
 |---|---|---|
 | IPs on failover | New IPs in DR VPC; clients must re-resolve | **Same IPs preserved** |
 | Granularity | Whole VPC or nothing | **Per-VM via `/32` advert** |
-| Replication | Customer's problem | **RackWare RMM** continuously syncs source→target |
+| Replication | Customer's problem | **RackWare RMM** syncs source→target on a schedule |
 | Test cadence | Disruptive | Non-disruptive: advertise one `/32`, verify, withdraw |
 | Cutover orchestration | DNS, NLB, WAF, app config | One API flip — `--advertise true` |
 
-The pattern needs network design discipline: TGW prefix filters and pre-staged VPC routes that only the active site advertises. In return, a DR test is a change to `advertise` on selected routes.
+The pattern needs network design discipline: TGW prefix filters and pre-staged `/32` routes. In normal operation production advertises one route for the whole range, the `/24`, and no `/32` is advertised. In return, a DR test is a change to `advertise` on selected routes.
 
 ---
 
@@ -60,7 +60,7 @@ The pattern needs network design discipline: TGW prefix filters and pre-staged V
 
 The topology diagram at the top of this page shows the layout.
 
-Two VPCs in different regions, both holding `10.50.10.0/24`. They attach to a **global** Transit Gateway. Without intervention TGW would reject the second `/24` it sees (overlap), which is why the design exists: each VPC's connection has a **prefix filter** that controls which prefix lengths are accepted from that connection.
+Two VPCs in different regions, both holding `10.50.10.0/24`. They attach to a **global** Transit Gateway. Without intervention TGW would reject the second `/24` it sees (overlap), which is why the design exists: a **prefix filter** on the standby VPC's connection controls which prefix lengths are accepted from it. In normal operation the DR connection denies the `/24`, and the production connection has no filter.
 
 A laptop reaches `10.50.10.x` over a VPN that attaches to a Transit Gateway, and from there to whichever side currently advertises that destination. The prototype in [Build a same-CIDR DR prototype on IBM Cloud VPC](./02-tutorial.md) uses OpenVPN on a Classic VSI and two local Transit Gateways for this path, and keeps one global Transit Gateway between the two VPCs.
 
@@ -76,7 +76,7 @@ Failover is a **flip of `advertise=true|false` on a small number of routes plus 
 
 ### 2.3 Network and management planes
 
-The "production plane" — the colliding `10.50.10.0/24` — is what failover routes around. But RackWare RMM needs to keep the DR target VSI in sync with the prod source VSI continuously. RMM cannot reach the DR target via its production IP because that IP collides with prod.
+The "production plane" — the colliding `10.50.10.0/24` — is what failover routes around. But RackWare RMM needs to keep the DR target VSI in sync with the prod source VSI. RMM cannot reach the DR target via its production IP because that IP collides with prod.
 
 Solution: a second NIC on every test VSI, attached to a **management subnet** with a *non-overlapping* CIDR per VPC.
 
@@ -95,13 +95,15 @@ These auto-advertise to the TGW (no filters; no collision). RMM uses mgmt IPs to
 | **DR test (selective)** | — | permit /32, deny /24 | `10.50.10.15/32` advertise=true | vsi-dr-15 (LPM wins) | partial DR drills, single-VM tests |
 | **Full failover** | deny /24 | — (auto-advert /24) | none | vsi-dr-15 | actual disaster, planned cutover |
 
-The DR-test state is the headline. The customer picks the VMs they want to fail over (could be one, could be 50), advertises a `/32` for each from the DR side, and TGW longest-prefix match diverts those IPs to DR while every other address in the subnet keeps landing on prod. **The application is partially failed over without anyone touching DNS or stopping the prod-side workload.**
+The DR-test state is the headline. The customer picks the VMs they want to fail over (one, or several up to the limit in section 8.5), advertises a `/32` for each from the DR side, and TGW longest-prefix match diverts those IPs to DR while every other address in the subnet keeps landing on prod. **The application is partially failed over without anyone touching DNS or stopping the prod-side workload.**
 
 ### 3.1 Why the order matters during cutover
 
-Withdraw the active side **first**, advertise the new side **second**. Two `/32`s for the same destination from two different connections is exactly the overlap state TGW rejects (the design's whole point) — a brief overlap during cutover recreates the failure mode you're trying to prevent. Expect a handful of dropped packets in the gap; that is correct.
+In a full failover, the prefix that moves is the `/24`. Withdraw it from the active side **first**, then advertise it from the new side. The same prefix from two connections is the overlap that TGW rejects, so even a brief overlap recreates the failure the design prevents. Expect a handful of dropped packets in the gap; that is correct.
 
-The script encodes this as: clear all `/32` adverts → apply the scenario's filter changes → set the new side's `/32` to `advertise=true`.
+A single-server failover has nothing to withdraw, because production advertises no `/32`. The DR `/32` wins over the production `/24` by longest-prefix match.
+
+The prototype script does not fully follow this rule. It removes the scenario filters, sets all `/32` routes to `advertise=false`, adds the new filters and then advertises the new `/32`. Between the first and third steps, neither local gateway filters the `/24`.
 
 ---
 
@@ -142,7 +144,9 @@ Each test VSI has two NICs:
 - **Production NIC** in `10.50.10.0/24` — what listeners bind to, what clients connect to, what fails over.
 - **Management NIC** in `10.61.10.0/24` (prod) or `10.62.10.0/24` (dr) — what RMM uses for SSH-based replication.
 
-Security groups on the mgmt NICs allow inbound only from RMM's IP (`10.62.10.5/32`) plus the operator's VPN range. Source ↔ target direct mgmt traffic is **not** explicitly permitted — RMM is the only legitimate bridge.
+For production, allow inbound traffic on the mgmt NICs only from RMM's IP (`10.62.10.5/32`) and the operator's range, so that RMM is the only bridge between source and target.
+
+The prototype is looser than that. Its mgmt security groups allow SSH and ICMP from `10.0.0.0/8`, which covers the VPN server, and from the other VPC's mgmt subnet.
 
 ### 4.3 No floating IP on RMM
 
@@ -155,6 +159,8 @@ The script attaches a **Public Gateway** to the dr-mgmt subnet. PGW gives outbou
 ## 5. RMM replication architectures
 
 RMM offers two fundamentally different paths for getting source data into the DR environment. Pick per workload — you can mix both inside one RMM.
+
+No pattern or sub-option below was run with the prototype.
 
 ### 5.1 Pattern A — Staged Sync
 
@@ -189,7 +195,7 @@ Source data streams **directly to the target VSI** through an RMM tunnel. RMM ho
 
 | Criterion | Pattern A | Pattern B |
 |---|---|---|
-| RPO | sync schedule (typically minutes to hours) | continuous |
+| RPO | sync interval plus sync duration | sync interval plus sync duration |
 | RTO | varies by sub-option (minutes to ~1 hour) | shortest |
 | Storage model | RMM ZFS (single tenant) | target VSI disks |
 | Backup substrate | yes (incrementals on ZFS) | no |
@@ -197,7 +203,7 @@ Source data streams **directly to the target VSI** through an RMM tunnel. RMM ho
 | RMM sizing | grows with protected estate | minimal |
 | Best fit | tier-1/2 with backup needs | latency-critical / small estates |
 
-For most DR-only deployments where backup is handled separately, **Pattern A pre-provisioned-OFF is the default**. Pattern B is the right call when you also need active-active or near-zero RTO.
+For most DR-only deployments where backup is handled separately, **Pattern A pre-provisioned-OFF is the default**. Pattern B is the right call when you need the shortest RTO.
 
 ### 5.4 Replication flow
 
@@ -205,7 +211,7 @@ For most DR-only deployments where backup is handled separately, **Pattern A pre
 
 [Download the diagram](./diagrams/replication-flow.drawio.svg). The numbered key is in the picture.
 
-The lifecycle: **Discover → Capture → Assign → Sync → Validate → ready for failover**. Capture and Sync are continuous in DR mode (delta-only after the initial full sync). Assign is the moment a target VSI receives an image (Pattern A) or completes its initial bootstrap (Pattern B). Validate is mandatory before declaring a target "DR-ready."
+The lifecycle: **Discover → Capture → Assign → Sync → Validate → ready for failover**. Capture and Sync repeat on a schedule in DR mode (delta-only after the initial full sync). Assign is the moment a target VSI receives an image (Pattern A) or completes its initial bootstrap (Pattern B). Validate is mandatory before declaring a target "DR-ready."
 
 ---
 
@@ -220,9 +226,9 @@ The lifecycle: **Discover → Capture → Assign → Sync → Validate → ready
 3. The DR side's `permit /32` filter (ordered ahead of its `deny /24`) lets the `/32`s through into the TGW.
 4. TGW longest-prefix match: clients hitting those specific IPs land on the DR target VSI; everything else still lands on prod.
 5. From the laptop / external test rig, validate the DR target answers (HTTP banner, app health check, SSH to a sentinel file written only on DR).
-6. **Rollback:** flip the `/32`s back to `advertise=false`. Filter chain still has the `permit /32` in place — harmless, just nothing to permit. TGW reconverges and the `/24` from prod resumes serving those IPs.
+6. **Rollback:** flip the `/32`s back to `advertise=false`. The `permit /32` filter can stay in place, because there is nothing left for it to permit. TGW reconverges and the `/24` from prod resumes serving those IPs.
 
-Convergence: typically a few seconds in TGW + a few seconds for any client retry. Drop count during the flip: a handful of packets per `/32`.
+Convergence depends on the path to the client. Allow a few seconds inside one Transit Gateway. In the prototype, a filter change on a local gateway took 60 to 120 seconds to reach the Classic network (12 May 2026).
 
 ### 6.2 Controlled full failover (planned cutover)
 
@@ -276,7 +282,7 @@ After running the §6.1 flip:
 
 ### 7.3 The both-sides-advertising failure mode
 
-If you ever advertise the same `/32` from both vpc-prod and vpc-dr simultaneously, TGW filters one of them as overlapping and the route report shows a conflict. Traffic for that IP is unpredictable. The runbook prevention is the withdraw-first ordering. The script enforces it; if you script your own DR orchestration, encode the same.
+If you ever advertise the same `/32` from both vpc-prod and vpc-dr simultaneously, TGW filters one of them as overlapping and the route report shows a conflict. Traffic for that IP is unpredictable. Production advertises no `/32` in this design, so keep every production `/32` route at `advertise=false`, and withdraw before you advertise. The prototype script withdraws every `/32` before it advertises a new one; if you script your own DR orchestration, do the same.
 
 ---
 
@@ -305,7 +311,9 @@ IBM Cloud VPC default MTU is 9000 (jumbo). Most replication traffic is bulk, MTU
 
 ### 8.5 TGW prefix limits at `/32` scale
 
-Each TGW connection has a per-connection prefix limit. The actual number is published in IBM Cloud docs and changes over time — verify against the current limit when sizing for many VMs. Plan as: **roughly 50–100 `/32`s per connection** without negotiation, more by quota request. If you have hundreds of VMs and want all-at-once partial failover, you may need a different design (for example, route summarisation, or splitting into multiple connections).
+A Transit Gateway VPC connection accepts **50 prefixes** by default, and each advertised `/32` uses one ([Transit Gateway quotas and service limits](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-service-limits), read 28 December 2026). More needs an IBM Support case. The same page allows prefix filters on 2 connections per gateway and 10 filters per connection.
+
+The steady state advertises no `/32`, so this limit does not cap how many servers the design holds. It caps how many single servers can be failed over at once. If you need to fail over more than a few dozen single servers at once, you may need a different design (for example, route summarisation, or splitting into multiple connections).
 
 ### 8.6 RMM appliance sizing
 
@@ -339,7 +347,7 @@ Beyond that, deploy additional RMMs. The IBM Cloud Marketplace tile defaults to 
 - **TGW prefix overlap is enforced.** Two `/32`s for the same destination from two connections → one gets filtered. Always withdraw before advertising.
 - **VPC custom routes don't auto-advertise unless `advertise=true`.** Easy to forget; the route exists and resolves *within* the VPC, but the TGW doesn't see it.
 - **Prefix-filter ordering matters.** A `permit /32` placed *after* a `deny /24` doesn't permit anything because the deny is matched first. Order permits ahead of denies.
-- **VPN client NAT.** If your VPN server uses `action=translate`, packets reach the test VSI with the *post-NAT* hub VPC source IP, not the client pool. Set SG rules accordingly.
+- **VPN client NAT.** If your VPN server translates client addresses, packets reach the test VSI with the VPN server's own address as the source, not an address from the client pool. Set SG rules accordingly.
 - **Marketplace RMM has Internet egress needs.** Pre-licensed, but still needs PGW for NTP / yum / API. Block all egress and RMM will appear healthy briefly then drift.
 - **The RackWare licence expires after 8 days powered off.** If you stop the RMM VSI between DR drills, plan the boot/test cadence to stay inside that window.
 - **Catalog tile sizing.** `mx3d-2x20` is under RackWare's published minimum. Override to `mx3d-4x32` (or larger) before relying on this in production.
@@ -348,18 +356,7 @@ Beyond that, deploy additional RMMs. The IBM Cloud Marketplace tile defaults to 
 
 ---
 
-## Appendix B — Diagrams
-
-Layout files (`diagrams/*.json`) build the `.drawio.svg` files with `diagram.py` from the ibm-cloud-writing skill. Four diagrams are on this page:
-
-1. `same-ip-topology.drawio.svg`: VPN, hub, Transit Gateway, vpc-prod, vpc-dr and RMM placement.
-2. `pattern-a-staged-sync.drawio.svg`: RMM ZFS storage holds the image.
-3. `pattern-b-host-sync.drawio.svg`: data streams from origin to target.
-4. `replication-flow.drawio.svg`: capture from prod, assign inside vpc-dr.
-
----
-
-## Appendix C — References
+## References
 
 - [Build a same-CIDR DR prototype on IBM Cloud VPC](./02-tutorial.md) — hands-on script walkthrough (build the prototype in your account)
 - [Plan redundant Direct Link 2 for on-premises to VPC DR](./03-networking-dl2.md) — Direct Link 2 redundancy that can sit underneath this design

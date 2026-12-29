@@ -71,15 +71,15 @@ Two **global** TGWs — TGW-A in Region A, TGW-B in Region B. Both VPCs (vpc-pro
   - DL-B: vpc-prod prefixes WITH 3× prepend; vpc-dr prefixes WITHOUT prepend
 - On-prem CER prepends DL-B by 3× for symmetric outbound preference — DL-A active, DL-B standby.
 
-### `/32` filter symmetry
+### Filter symmetry
 
-- The deny-`/24` / permit-`/32` rules from [Filter Direct Link and Transit Gateway routes for DR](./06-dl2-filters-and-32-routes.md) are **duplicated on both TGWs' VPC connections**. This is the operational tax of Option D — TGW state lives in two places.
-- Each VPC has connections to both TGWs; VPC routing-table `advertise=true` propagates to whichever TGWs the VPC is connected to, so a single routing-table flip reaches both TGWs at once. The duplication is only in TGW prefix filters, not in the VPC routing layer.
+- The prefix filters from [Filter Direct Link and Transit Gateway routes for DR](./06-dl2-filters-and-32-routes.md) are **duplicated on both TGWs' VPC connections**. In steady state that is the deny `/24` on each DR connection; the production connections have no filter. The permit `/32` must also be on both TGWs before one `/32` change works on both. This is the operational tax of Option D — TGW state lives in two places.
+- Each VPC has connections to both TGWs; VPC routing-table `advertise=true` propagates to whichever TGWs the VPC is connected to, so one `/32` change fails a single server over on both TGWs at once. A full failover is a prefix filter change, which is made on each TGW.
 
 ### Failover behaviour
 
-1. *VSI-/host-level failover* (the same flip Option B uses): operator runs `--advertise true` on dr-side, `--advertise false` on prod-side; both TGWs reconverge in parallel; both DLs see the new path; on-prem follows AS-prepend rules and settles on DL-A → TGW-A → vpc-dr.
-2. *Loss of the region hosting TGW-A* (the failure mode this option exists for): TGW-A, vpc-prod, and DL-A all go down together. The operator runs the `/32` flip against the surviving region's API (TGW-B / vpc-dr in Region B). DL-B learns the `/32` from TGW-B and shifts on-prem traffic. No dependency on Region A's API.
+1. *VSI-/host-level failover* (the same change Option B uses): operator runs `--advertise true` on the dr-side `/32`, and changes nothing on the prod side; both TGWs reconverge in parallel; both DLs see the new `/32`; on-prem follows AS-prepend rules and settles on DL-A → TGW-A → vpc-dr.
+2. *Loss of the region hosting TGW-A* (the failure mode this option exists for): TGW-A, vpc-prod, and DL-A all go down together. The operator runs the full failover on TGW-B through the surviving region's API: deny the `/24` on the vpc-prod connection, then remove the deny from the vpc-dr connection. DL-B learns the `/24` from TGW-B and shifts on-prem traffic. No dependency on Region A's API.
 3. *Loss of the region hosting TGW-B*: symmetric — vpc-prod / DL-A / TGW-A keep serving traffic; the runbook doesn't apply (DR side is what failed).
 
 **Cost:** 2× DL port + 2× cross-connect (same as Option B) **+ 2× global TGW** + the operational cost of keeping both TGWs' configurations in sync. Order-of-magnitude: Option B plus the price of one extra global TGW.
@@ -88,7 +88,7 @@ Two **global** TGWs — TGW-A in Region A, TGW-B in Region B. Both VPCs (vpc-pro
 
 - IBM is explicit: *"Transit Gateway does not automatically replicate configuration or state across regional instances."* Configuration drift between TGW-A and TGW-B is the new failure mode. **Codify all TGW state in IaC** (`ibm_tg_gateway`, `ibm_tg_connection`, `ibm_tg_connection_prefix_filter`) and require both gateways to change in lockstep.
 - Persist `ibmcloud tg gateways` and `ibmcloud tg connections <id>` snapshots (per IBM's recommendation) — both a recovery aid and a drift-detection signal.
-- DR-test runs exercise *both* failure modes: the host-level `/32` flip (no region loss) and a simulated region-API blackout (force the flip via Region B's API only) so you catch any code path that assumes Region A reachability.
+- DR-test runs exercise *both* failure modes: the host-level `/32` flip (no region loss) and a simulated region-API blackout (force the full failover via Region B's API only) so you catch any code path that assumes Region A reachability.
 
 **When to pick:** workloads where loss of the TGW's home region is unacceptable — financial-services tier-0, regulated DR with contractual region-loss continuity commitments, or any environment where the answer to "what happens if the region IBM placed your TGW in goes down?" must be "we keep working." For everything else, Option B remains the cleaner default — Option D is real money and real ops cost.
 

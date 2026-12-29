@@ -12,6 +12,8 @@ Key to the diagram:
 1. The Transit Gateway routes 10.50.10.0/24 to production, and a /32 route moves a single server.
 1. Direct Link 2 carries on-premises traffic to the Transit Gateway.
 
+The prototype behind the design was last run in May 2026. The Direct Link 2 pages are design guidance and have not been built.
+
 ## Terms used in this page
 
 - **Same-CIDR DR:** disaster recovery between two VPCs that hold the same subnet range.

@@ -6,7 +6,12 @@ This is not an IBM product. It is not supported by IBM or RackWare.
 
 ## Status
 
-The design guides are written from IBM and RackWare documentation and from a lab prototype. The prototype script builds the two VPCs, a global Transit Gateway and test servers, and it has been run in one IBM Cloud account. By default it uses a free stand-in server instead of RackWare RMM. The real RackWare RMM tile (`RMM_MODE=catalog`) is paid, and a full test with it is not shown here. The Direct Link 2 pages are design guidance and have not been built.
+As of 28 December 2026:
+
+- The design guides are written from IBM and RackWare documentation and from a lab prototype.
+- The prototype script was last run on 12 and 13 May 2026, in one IBM Cloud account. It has had small fixes since, tested offline only.
+- By default the script uses a plain Ubuntu server as a stand-in for RackWare RMM. The paid RackWare RMM tile (`RMM_MODE=catalog`) has never been run.
+- The Direct Link 2 pages are design guidance and have not been built.
 
 ## What is here
 
@@ -24,11 +29,13 @@ The design guides are written from IBM and RackWare documentation and from a lab
 
 To run the prototype you need:
 
-- An IBM Cloud account that can create VPCs, Transit Gateways, virtual server instances, security groups, public gateways, SSH keys and a resource group.
-- An existing hub VPC with VPN access, in the production region.
-- The `ibmcloud` CLI with the `is`, `tg` and `resource` plugins, and `jq`, `bash`, `ssh-keygen` and `curl`.
+- An IBM Cloud account that can create VPCs, Transit Gateways, virtual server instances, security groups, public gateways, SSH keys and a resource group, and that can order a Classic virtual server.
+- The `ibmcloud` CLI with the `is`, `tg` and `sl` plugins.
+- `bash`, `jq`, `ssh-keygen`, `curl`, `ping` and an OpenVPN client.
 
-The prototype costs a few dollars a day while it runs. `./dr-proto.sh teardown` removes everything the script created; the tutorial shows when to run it.
+The script creates three Transit Gateways and a Classic virtual server that runs OpenVPN, as well as the VPCs and test servers. Its own estimate is about 10 to 12 US dollars a day while everything runs.
+
+`./dr-proto.sh teardown` deletes the cloud resources. It keeps the local key pair and the VPN profile. A full teardown has no recorded end-to-end run, so check the IBM Cloud console afterwards.
 
 ## Use it
 
