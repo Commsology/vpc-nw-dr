@@ -26,8 +26,8 @@ The prototype behind the design was last run in May 2026. The Direct Link 2 page
 
 1. [Design same-CIDR active/passive DR with RackWare on VPC](01-dr-with-rmm.md): the design, how the /32 route works and where RackWare RMM fits.
 1. [Plan redundant Direct Link 2 for on-premises to VPC DR](03-networking-dl2.md): what Direct Link 2 is, how it attaches and what it costs. First of five pages.
-1. [Compare Direct Link 2 options A and B for VPC DR](04-dl2-options-a-and-b.md): two circuits into one PoP, or one circuit per region.
-1. [Compare Direct Link 2 options C and D for VPC DR](05-dl2-options-c-and-d.md): one circuit with VPN backup, or mirrored Transit Gateways.
+1. [Compare Direct Link 2 options A and B for VPC DR](04-dl2-options-a-and-b.md): two circuits into one PoP, or one circuit per region. Neither survives the loss of its Transit Gateway's region.
+1. [Compare Direct Link 2 options C and D for VPC DR](05-dl2-options-c-and-d.md): one circuit with VPN backup, or a Transit Gateway in each region, the design for surviving the loss of either region (to be confirmed with IBM).
 1. [Filter Direct Link and Transit Gateway routes for DR](06-dl2-filters-and-32-routes.md): where each route filter sits.
 1. [Choose a Direct Link 2 design and check its limits](07-dl2-choose-and-limits.md): a decision tree, known gotchas and quotas.
 

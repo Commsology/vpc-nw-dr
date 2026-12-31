@@ -106,8 +106,10 @@ To put it together — what changes vs. what stays the same when you add DL2 to 
 ### What's new
 - **DL connections on the TGW** — one or two extra connections; plain VPC-style attachments otherwise
 - **DL route filters (export side)** — optionally narrow what on-prem learns; usually let the VPC-connection deny-`/24`/permit-`/32` do the filtering and treat DL as transparent
-- **AS-prepend on the IBM side** for traffic engineering (Option B's regional preference)
+- **AS-prepend on the IBM side** for traffic engineering (the preference for DL-A over DL-B in Options B and D)
 - **AS-prepend on the on-prem CER** for the matching customer-side preference
+
+In [Option D](./05-dl2-options-c-and-d.md), the VPC connection filters exist on both Transit Gateways, so you make each filter change twice.
 
 ### What you don't need to add
 - DL-side filtering for the `/24` collision — already handled at the VPC connections

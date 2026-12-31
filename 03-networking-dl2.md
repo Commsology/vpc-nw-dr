@@ -6,7 +6,7 @@ This page is the first of five. It covers what Direct Link 2 is, how it attaches
 
 ![Option B: one Direct Link per region, both attached to one global Transit Gateway](./diagrams/dual-region-dl.drawio.svg)
 
-[Download the diagram](./diagrams/dual-region-dl.drawio.svg). Bold items are built for DR; grey items already exist. The numbered key is in the picture.
+[Download the diagram](./diagrams/dual-region-dl.drawio.svg) of Option B, the lower-cost design. Bold items are built for DR; grey items already exist. The numbered key is in the picture.
 
 ## Before you begin
 
@@ -34,12 +34,12 @@ Direct Link 2 (DL2) is IBM Cloud's L3, BGP-only private-circuit service. It come
 
 **The single fact that dominates every redundancy design:** DL2 only honours **AS-path prepending** as a BGP traffic-engineering knob on the IBM side. Local-preference, MED, and BGP communities have **no effect** on IBM's path selection. Anything you want to do beyond AS-prepending has to happen on your customer-edge router (CER), not IBM's.
 
-In this design production advertises one `/24`. A `/32` is added only to fail over a single server (see [Design same-CIDR active/passive DR with RackWare on VPC](./01-dr-with-rmm.md)). For that design:
+In this design production advertises one `/24`. A `/32` is added only to fail over a single server (see [Design same-CIDR active/passive DR with RackWare on VPC](./01-dr-with-rmm.md)). The goal is to survive the loss of either region. The options compare as follows:
 
-- **Best fit for most prod/DR estates:** **Option B** — one DL per region, both attached to the same global TGW. Same monthly cost as Option A, dramatically better blast radius, and **a failover needs no BGP changes**, whether it moves one server (a `/32`) or the whole `/24`.
-- **Cost-optimised:** **Option C** — single DL + VPN backup (IBM-published TGW use-case 10). Right when a second physical circuit can't be cost-justified; accept VPN throughput during failover.
-- **Highest resilience (region-loss DR):** **Option D** — mirrored TGWs, one per region, each with its own DL. Covers loss of the region hosting the TGW itself, which Options A–C do not. Higher operational overhead (TGW configuration replicated across two regions); aligns with IBM's published mitigation for full-region TGW outage. Before you choose it, read [the check in Option D](./05-dl2-options-c-and-d.md): IBM may reject the second global gateway attachment.
-- **Avoid for prod/DR:** Single DL serving both regions cross-region. Half-redundancy with correlated failure.
+- **Designed to meet the goal, to be confirmed with IBM:** **Option D** has a global TGW in each region, each with its own DL. IBM names a mirrored gateway in a second region for protection against a full region loss. IBM's pages differ on whether a VPC can attach to both gateways; read [the check in Option D](./05-dl2-options-c-and-d.md).
+- **Lower cost:** **Option B** has one DL per region, both on one global TGW. It does not survive the loss of the region that hosts the TGW. It uses as many ports and cross-connects as Option A. It survives the loss of one PoP, and **a failover needs no BGP changes**.
+- **One circuit:** **Option C** is a single DL with VPN backup (close to IBM's TGW use case 10). It suits a case where a second circuit can't be cost-justified. While the DL is down, you have only VPN throughput. It also depends on one TGW in one region.
+- **No redundancy:** one DL serving both regions, with no backup, fails with that circuit or its PoP.
 
 ---
 
@@ -98,7 +98,7 @@ DL2 can terminate **directly on a VPC** or **on a Transit Gateway**. Both are su
 | Number of DLs per attachment | 1:1 | Many DLs, one TGW |
 | Fits active/passive DR | ❌ — needs cross-region | ✅ |
 
-**For our DR design: always TGW termination.** The whole point of the design is one logical attachment that reaches both prod and DR; DL→VPC direct can't reach the DR VPC in a different region.
+**For our DR design: always TGW termination.** The whole point of the design is an attachment that reaches both prod and DR; DL→VPC direct can't reach the DR VPC in a different region.
 
 ---
 

@@ -1,10 +1,10 @@
 # Choose a Direct Link 2 design and check its limits
 
-Use a decision tree to pick Direct Link 2 option A, B, C or D for DR, then check the known gotchas, quotas and Transit Gateway recovery targets.
+Decide whether DR must survive losing either region, pick a Direct Link 2 design, then check the known problems, quotas and Transit Gateway recovery targets.
 
-![Option B, the default choice for production and DR: one Direct Link per region on one global Transit Gateway](./diagrams/dual-region-dl.drawio.svg)
+![Option B, the lower-cost design: one Direct Link per region on one global Transit Gateway](./diagrams/dual-region-dl.drawio.svg)
 
-[Download the diagram](./diagrams/dual-region-dl.drawio.svg). Bold items are built for DR; grey items already exist. The numbered key is in the picture.
+[Download the diagram](./diagrams/dual-region-dl.drawio.svg) of Option B, which does not survive the loss of its Transit Gateway's region. Bold items are built for DR; grey items already exist. The numbered key is in the picture.
 
 ## Before you begin
 
@@ -22,6 +22,8 @@ Read the two option pages first: [options A and B](./04-dl2-options-a-and-b.md) 
 | **MACsec** | A layer 2 encryption standard. Direct Link Dedicated supports it at selected PoPs. |
 | **VRF** | Virtual routing and forwarding, a separate routing table. Direct Link 2 puts your account in a VRF. |
 | **ECMP** | Equal-cost multi-path routing, which spreads traffic over several equal paths. |
+| **BFD** | Bidirectional Forwarding Detection, a fast check that a BGP neighbour is still alive. |
+| **Redundancy group** | A set of global Transit Gateways, at most one per region, that operate together. |
 | **Graceful Restart** | A BGP feature that keeps routes while a neighbour restarts. It can delay BFD failover. |
 
 ---
@@ -31,33 +33,30 @@ Read the two option pages first: [options A and B](./04-dl2-options-a-and-b.md) 
 ```
 Q1: Are prod and DR in different IBM Cloud regions?
     │
-    ├── No → consider single-DL + VPN backup (Option C). Skip to Q3.
+    ├── No → the loss of that region takes both sites. Consider
+    │        single-DL + VPN backup (Option C). Skip to Q3.
     │
     └── Yes → continue.
 
-Q2: Can a second physical DL be cost-justified?
+Q2: Must the design survive the loss of either region?
+    │
+    ├── Yes → Option D (a global TGW and a DL in each region).
+    │         To be confirmed with IBM Support before you size it.
+    │         Until IBM confirms it, no design here is confirmed to
+    │         survive the loss of either region. Skip to Q3.
+    │
+    └── No  → continue to Q2.5.
+
+Q2.5: Can a second physical DL be cost-justified?
     │
     ├── No  → Option C (single DL + VPN backup). Document the throughput
-    │         constraint during DL outage in the DR runbook. Skip to Q3.
+    │         constraint during DL outage in the DR runbook.
     │
-    └── Yes → continue to Q2.5.
+    └── Yes → Option B (dual DL, one per region, one global TGW).
 
-Q2.5: Is loss of the TGW's home region tolerable?
-      (i.e. if the IBM region hosting the global TGW fails entirely, can
-       you wait for IBM to restore it — control-plane RTO < 1 hour per
-       IBM's published targets — before the DR runbook can be executed?
-       During that window, the TGW API is unreachable and the prefix
-       filters cannot be changed, so a full failover cannot be run.)
-    │
-    ├── Yes → Option B (dual DL, one per region, single global TGW).
-    │         Default choice for prod/DR.
-    │
-    └── No  → Option D (mirrored TGWs, one per region, dual DL).
-              Read the check in the Option D section first: IBM may
-              reject the second global attachment.
-              Adds one extra global TGW + IaC discipline to keep both
-              TGWs in lockstep. Required for tier-0 / regulated workloads
-              with contractual region-loss continuity commitments.
+Options B and C do not survive the loss of the region that hosts
+their TGW. For Option B, the options A and B page shows what happens
+for each hosting region.
 
 Q3: Is MACsec compliance required?
     │
@@ -100,7 +99,7 @@ Q5: Lead time tolerance?
 | **Billing onset** | Billing starts when BGP comes up OR 30 days post-order, whichever first | Don't sit on a half-built circuit |
 | **ASN reservations** | Long blocked-list including IBM's `13884` and some 4-byte ranges | Pick once, check against the reserved list |
 | **Connect 100 Mbps caveat** | Not available with Equinix Exchange or Connect Equinix | Step up to 200 Mbps or use a different partner |
-| **One global TGW per VPC** | A VPC (also DL, also classic) can attach to **multiple local** TGWs but **only one global** TGW at a time. API rejects a second global attachment with `invalid_state: The requested network is already connected to an existing transit gateway`. ([source](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-helpful-tips)) | Sandbox / second-purpose global TGWs cannot share a hub VPC with the production global TGW. See the note in [Option D](./05-dl2-options-c-and-d.md) for the impact on Option D mirroring. |
+| **One global TGW per VPC** | IBM's planning page allows a VPC, DL or classic network **multiple local** TGWs and **a single global** TGW. A second global attachment has been rejected with `invalid_state: The requested network is already connected to an existing transit gateway`. That rule is on IBM's [planning page](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-helpful-tips). IBM's [use case 11](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-patterns) shows VPCs on two global gateways in a redundancy group. | A second-purpose global TGW outside a redundancy group cannot share a hub VPC with the production global TGW. Confirm with IBM Support before you size [Option D](./05-dl2-options-c-and-d.md). |
 
 ---
 
@@ -121,7 +120,7 @@ Default limits from IBM's [Transit Gateway quotas and service limits](https://cl
 | Prefix filters per connection | 10 | IBM Support case |
 | BGP sessions per DL | 1 (one IBM XCR per circuit) | Order more circuits |
 | Connect VXCs per partner connection | partner-defined | Through your partner's portal |
-| Global TGW attachments per VPC / DL / classic | **1 (hard)** ([source](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-helpful-tips)) | Not bumpable; redesign required (see [Option D](./05-dl2-options-c-and-d.md)) |
+| Global TGW attachments per VPC / DL / classic | **1** ([planning page](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-helpful-tips)); two shown for VPCs in a redundancy group ([use case 11](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-patterns)) | Confirm with IBM Support (see [Option D](./05-dl2-options-c-and-d.md)) |
 | Local TGW attachments per VPC / DL / classic | many ([source](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-helpful-tips)) | Quota request if hit |
 
 On a VPC connection, the 50-prefix default limits how many single servers can be failed over at once, because each takes a `/32`. It does not limit how many servers the design holds: in steady state the whole range is one `/24`.
@@ -142,7 +141,7 @@ Source: [Understanding HA and DR for IBM Cloud Transit Gateway](https://cloud.ib
 
 IBM's Transit Gateway HA/DR documentation advises preserving the output of `ibmcloud tg gateways` and `ibmcloud tg connections <id>` as a recovery aid in case full re-creation is needed. Treat these snapshots as part of the backup surface — ideally produced as a CI artefact or read by a drift-detection job, not a manual habit.
 
-For an Option D mirrored-TGW deployment, the < 15 min inter-region target is the relevant number for the TGW layer; on-prem BGP convergence (BFD + AS-path settling) typically lands well inside that window if BFD is configured as described in [Plan redundant Direct Link 2 for on-premises to VPC DR](./03-networking-dl2.md).
+IBM does not say which design the inter-region target applies to, and it has not been measured for Option D. IBM's table does not include on-premises BGP convergence. BFD speeds up failure detection, as described in [Plan redundant Direct Link 2 for on-premises to VPC DR](./03-networking-dl2.md).
 
 ---
 
@@ -156,4 +155,5 @@ No further pages in this series. Return to [Design same-CIDR active/passive DR w
 
 - IBM Cloud, [Planning your IBM Cloud Transit Gateway deployment](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-helpful-tips)
 - IBM Cloud, [Understanding HA and DR for IBM Cloud Transit Gateway](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-ha-dr-transit-gateway)
+- IBM Cloud, [Transit Gateway use cases](https://cloud.ibm.com/docs/transit-gateway?topic=transit-gateway-patterns)
 - IBM Cloud, [Direct Link documentation](https://cloud.ibm.com/docs/dl)
